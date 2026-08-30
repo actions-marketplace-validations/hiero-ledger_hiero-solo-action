@@ -6,18 +6,23 @@ inputs:
     required: true
     default: false
     type: boolean
+  installBlockNode:
+    description: "Defines if a block node should be installed"
+    required: false
+    default: false
+    type: boolean
   hieroVersion:
     description: "Version of Hiero consensus node to be used"
     required: false
-    default: "v0.66.0"
+    default: "v0.72.0"
   mirrorNodeVersion:
     description: "Version of the mirror node to be used"
     required: false
-    default: "v0.138.0"
+    default: "v0.151.0"
   mirrorNodePortRest:
     description: "Port for Mirror Node REST API"
     required: false
-    default: "5551"
+    default: "38081"
   mirrorNodePortGrpc:
     description: "Port for Mirror Node gRPC"
     required: false
@@ -34,7 +39,7 @@ inputs:
   relayPort:
     description: "Port for JSON-RPC-Relay"
     required: false
-    default: "7546"
+    default: "37546"
   grpcProxyPort:
     description: "Port for gRPC Proxy"
     required: false
@@ -44,13 +49,13 @@ inputs:
     required: false
     default: "9999"
   haproxyPort:
-    description: "Port for HAProxy"
+    description: "Port for HAProxy (consensus node gRPC)"
     required: false
-    default: "50211"
+    default: "35211"
   soloVersion:
     description: "Version of Solo CLI to install"
     required: false
-    default: "0.65.0"
+    default: "0.82.1"
   javaRestApiPort:
     description: "Port for Java-based REST API"
     required: false
@@ -60,6 +65,10 @@ inputs:
     required: false
     default: false
     type: boolean
+  nodeVersion:
+    description: "Node.js version to use for Solo CLI installation"
+    required: false
+    default: "24"
   hbarAmount:
     description: "Amount of HBAR to be assigned to the created accounts"
     required: false
@@ -72,7 +81,7 @@ outputs:
     description: "Public key of the generated ED25519 account (default for simplicity)"
     value: ${{ steps.create-ed25519.outputs.publicKey }}
   privateKey:
-    description: "Private key of the generated ED25519 account (default for simplicity)"
+    description: "Private key of the generated ED25519 account in DER-encoded hex (default for simplicity)"
     value: ${{ steps.create-ed25519.outputs.privateKey }}
   deployment:
     description: "Name of the Solo deployment created by the action"
@@ -93,8 +102,11 @@ outputs:
     description: "ED25519 public key of generated account"
     value: ${{ steps.create-ed25519.outputs.publicKey }}
   ed25519PrivateKey:
-    description: "ED25519 private key of generated account"
+    description: "ED25519 private key of generated account (DER-encoded hex)"
     value: ${{ steps.create-ed25519.outputs.privateKey }}
+  ed25519PrivateKeyRaw:
+    description: "ED25519 private key of generated account (raw 32-byte hex)"
+    value: ${{ steps.create-ed25519.outputs.privateKeyRaw }}
 runs:
   using: "composite"
   steps:
@@ -103,36 +115,57 @@ runs:
       run: |
         echo "installMirrorNode: ${{ inputs.installMirrorNode }}"
         echo "is installMirrorNode: ${{ inputs.installMirrorNode == 'true' }}"
+        echo "installBlockNode: ${{ inputs.installBlockNode }}"
+        echo "is installBlockNode: ${{ inputs.installBlockNode == 'true' }}"
+
+    - name: Validate Node.js version
+      shell: bash
+      run: |
+        NODE_VERSION="${{ inputs.nodeVersion }}"
+        MAJOR_VERSION=$(echo "${NODE_VERSION}" | grep -oE '^[0-9]+')
+        if [ -z "${MAJOR_VERSION}" ] || [ "${MAJOR_VERSION}" -lt 22 ]; then
+          echo "::error::Node.js version must be 22 or higher. Solo does not support Node.js < 22. Got: ${NODE_VERSION}"
+          exit 1
+        fi
 
     - name: Setup Java
-      uses: actions/setup-java@99b8673ff64fbf99d8d325f52d9a5bdedb8483e9 # v4.2.1
+      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
       with:
         distribution: temurin
         java-version: 21
 
     - name: Setup Node
-      uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+      uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
       with:
-        node-version: 22
+        node-version: ${{ inputs.nodeVersion }}
 
     - name: Install WGet CLI
       shell: bash
       run: sudo apt-get update && sudo apt-get install -y wget
 
     - name: Install Python
-      uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
+      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
       with:
         python-version: "3.10"
 
     - name: Setup Kind
-      uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3 # v1.12.0
+      uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0
       with:
         install_only: true
-        node_image: kindest/node:v1.31.4@sha256:2cb39f7295fe7eafee0842b1052a599a4fb0f8bcf3f83d96c7f4864c357c6c30
-        version: v0.26.0
-        kubectl_version: v1.31.4
+        node_image: kindest/node:v1.32.2@sha256:3966f21e12b760f6585bde7140cae5e8cdc0e52b37a6f90ce39834b6e72e3f49
+        version: v0.29.0
+        kubectl_version: v1.32.2
         verbosity: 3
         wait: 120s
+
+    - name: Install Helm
+      shell: bash
+      run: |
+        set -euo pipefail
+        HELM_VERSION=v3.14.2
+        curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar xz -C /tmp
+        sudo mv /tmp/linux-amd64/helm /usr/local/bin/helm
+        helm version
 
     - name: Cleanup Previous Runs
       shell: bash
@@ -142,7 +175,17 @@ runs:
 
     - name: Install Solo
       shell: bash
-      run: npm install -g @hashgraph/solo@${{ inputs.soloVersion }}
+      env:
+        SOLO_VERSION_INPUT: ${{ inputs.soloVersion }}
+      run: |
+        set -euo pipefail
+        version="${SOLO_VERSION_INPUT#v}"
+        if [[ "$(printf '%s\n' "${version}" "0.44.0" | sort -V | head -n1)" == "0.44.0" ]]; then
+          npm install -g "@hiero-ledger/solo@${version}"
+        else
+          npm install -g "@hashgraph/solo@${version}"
+        fi
+        solo --version
 
     # Solo version has changed command values after 0.44.0. Commands should be executed based on
     # https://github.com/hiero-ledger/solo/blob/main/docs/site/content/en/docs/cli-migrations.md
@@ -162,6 +205,7 @@ runs:
         SOLO_CLUSTER_SETUP_NAMESPACE: solo-cluster
         SOLO_DEPLOYMENT: solo-deployment
         HIERO_VERSION: ${{ inputs.hieroVersion }}
+        INSTALL_BLOCK_NODE: ${{ inputs.installBlockNode }}
         SOLO_GE_0440: ${{ steps.check-solo-version.outputs.solo-ge-0440 }}
         DUAL_MODE: ${{ inputs.dualMode }}
       run: |
@@ -195,8 +239,13 @@ runs:
           # Generate node keys
           solo keys consensus generate --gossip-keys --tls-keys -i ${NODE_IDS} --deployment ${SOLO_DEPLOYMENT} --dev
 
-          # Setup the Solo cluster
-          solo cluster-ref config setup -s ${SOLO_CLUSTER_NAME} --dev
+          # Setup the Solo cluster (shared components namespace)
+          solo cluster-ref config setup -s ${SOLO_CLUSTER_SETUP_NAMESPACE} --dev
+
+          # Optionally deploy a block node before the consensus network is deployed.
+          if [[ "${INSTALL_BLOCK_NODE}" == "true" ]]; then
+            solo block node add --cluster-ref kind-${SOLO_CLUSTER_NAME} --deployment ${SOLO_DEPLOYMENT} --release-tag ${HIERO_VERSION} --dev
+          fi
 
           # Deploy network
           solo consensus network deploy -i ${NODE_IDS} --deployment ${SOLO_DEPLOYMENT} --release-tag ${HIERO_VERSION} --dev
@@ -213,7 +262,12 @@ runs:
           # Generate node keys
           solo node keys --gossip-keys --tls-keys -i ${NODE_IDS} --deployment ${SOLO_DEPLOYMENT} --dev
           
-          solo cluster-ref setup -s ${SOLO_CLUSTER_NAME} --dev
+          solo cluster-ref setup -s ${SOLO_CLUSTER_SETUP_NAMESPACE} --dev
+
+          # Optionally deploy a block node before the consensus network is deployed.
+          if [[ "${INSTALL_BLOCK_NODE}" == "true" ]]; then
+            solo block node add --cluster-ref kind-${SOLO_CLUSTER_NAME} --deployment ${SOLO_DEPLOYMENT} --release-tag ${HIERO_VERSION} --dev
+          fi
           
           # Deploy network
           solo network deploy -i ${NODE_IDS} --deployment ${SOLO_DEPLOYMENT} --release-tag ${HIERO_VERSION} --dev
@@ -242,7 +296,7 @@ runs:
           echo "Successfully added entries to /etc/hosts"
         else
           echo "⚠️  No sudo access available, skipping /etc/hosts update"
-          echo "Nodes can still be accessed via localhost:50211 and localhost:50212"
+          echo "Nodes can still be accessed via localhost:${{ inputs.haproxyPort }} and localhost:36211 (dual mode)"
         fi
 
         # Port forward HAProxy for node1 (only if service exists)
@@ -256,8 +310,8 @@ runs:
         if [[ "${DUAL_MODE}" == "true" ]]; then
           # Port forward HAProxy for node2 (only if service exists)
           if kubectl get svc haproxy-node2-svc -n ${SOLO_NAMESPACE} >/dev/null 2>&1; then
-            kubectl port-forward svc/haproxy-node2-svc -n ${SOLO_NAMESPACE} 51211:50211 &
-            echo "HAProxy for node2 is accessible on port 51211"
+            kubectl port-forward svc/haproxy-node2-svc -n ${SOLO_NAMESPACE} 36211:50211 &
+            echo "HAProxy for node2 is accessible on port 36211"
           else
             echo "HAProxy service haproxy-node2-svc not found, skipping port-forward"
           fi
@@ -428,6 +482,13 @@ runs:
         export ACCOUNT_PUBLIC_KEY=$(echo ${JSON} | jq -r '.publicKey')
         export ACCOUNT_PRIVATE_KEY=$(kubectl get secret account-key-${ACCOUNT_ID} -n ${SOLO_NAMESPACE} -o jsonpath='{.data.privateKey}' | base64 -d | xargs)
 
+        ED25519_DER_PREFIX="302e020100300506032b657004220420"
+        export ACCOUNT_PRIVATE_KEY_RAW="${ACCOUNT_PRIVATE_KEY#${ED25519_DER_PREFIX}}"
+        if [[ ${#ACCOUNT_PRIVATE_KEY_RAW} -ne 64 ]]; then
+          echo "Error: Failed to derive raw ED25519 private key from DER format"
+          exit 1
+        fi
+
         if [[ "${SOLO_GE_0440}" == "true" ]]; then
           solo ledger account update --account-id "${ACCOUNT_ID}" --hbar-amount "${HBAR_AMOUNT}" --deployment "${SOLO_DEPLOYMENT}" --dev
         else
@@ -437,9 +498,11 @@ runs:
         echo "accountId=${ACCOUNT_ID}"
         echo "publicKey=${ACCOUNT_PUBLIC_KEY}"
         echo "privateKey=${ACCOUNT_PRIVATE_KEY}"
+        echo "privateKeyRaw=${ACCOUNT_PRIVATE_KEY_RAW}"
         echo "accountId=${ACCOUNT_ID}" >> ${GITHUB_OUTPUT}
         echo "publicKey=${ACCOUNT_PUBLIC_KEY}" >> ${GITHUB_OUTPUT}
         echo "privateKey=${ACCOUNT_PRIVATE_KEY}" >> ${GITHUB_OUTPUT}
+        echo "privateKeyRaw=${ACCOUNT_PRIVATE_KEY_RAW}" >> ${GITHUB_OUTPUT}
 
 # Ref: https://haya14busa.github.io/github-action-brandings/
 branding:

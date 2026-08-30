@@ -12,12 +12,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@0634a2670c59f64b4a01f0f96f84700a4088b9f0 # v2.12.0
+        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
         with:
           egress-policy: audit
 
       - name: 🚀 Checkout Repo
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
       - name: ⚙️ Setup Hiero Solo
         id: solo
@@ -33,6 +33,7 @@ jobs:
           ECDSA_PUBLIC_KEY: ${{ steps.solo.outputs.ecdsaPublicKey }}
           ED25519_ACCOUNT_ID: ${{ steps.solo.outputs.ed25519AccountId }}
           ED25519_PRIVATE_KEY: ${{ steps.solo.outputs.ed25519PrivateKey }}
+          ED25519_PRIVATE_KEY_RAW: ${{ steps.solo.outputs.ed25519PrivateKeyRaw }}
           ED25519_PUBLIC_KEY: ${{ steps.solo.outputs.ed25519PublicKey }}
         run: ${GITHUB_WORKSPACE}/scripts/check-accounts.sh
 
@@ -40,12 +41,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@0634a2670c59f64b4a01f0f96f84700a4088b9f0 # v2.12.0
+        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
         with:
           egress-policy: audit
 
       - name: 🚀 Checkout Repo
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
       - name: ⚙️ Setup Hiero Solo
         id: solo
@@ -63,6 +64,7 @@ jobs:
           ECDSA_PUBLIC_KEY: ${{ steps.solo.outputs.ecdsaPublicKey }}
           ED25519_ACCOUNT_ID: ${{ steps.solo.outputs.ed25519AccountId }}
           ED25519_PRIVATE_KEY: ${{ steps.solo.outputs.ed25519PrivateKey }}
+          ED25519_PRIVATE_KEY_RAW: ${{ steps.solo.outputs.ed25519PrivateKeyRaw }}
           ED25519_PUBLIC_KEY: ${{ steps.solo.outputs.ed25519PublicKey }}
         run: ${GITHUB_WORKSPACE}/scripts/check-accounts.sh
 
@@ -70,12 +72,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@0634a2670c59f64b4a01f0f96f84700a4088b9f0 # v2.12.0
+        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
         with:
           egress-policy: audit
 
       - name: 🚀 Checkout Repo
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
       - name: ⚙️ Setup Hiero Solo
         id: solo
@@ -88,16 +90,59 @@ jobs:
           ACCOUNT_ID: ${{ steps.solo.outputs.accountId }}
         run: solo ledger account info --account-id "${ACCOUNT_ID}" --deployment "solo-deployment"
 
-  validate-mirror-node:
+  validate-block-node:
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@0634a2670c59f64b4a01f0f96f84700a4088b9f0 # v2.12.0
+        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
         with:
           egress-policy: audit
 
       - name: 🚀 Checkout Repo
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+
+      - name: ⚙️ Setup Hiero Solo with Block Node
+        id: solo
+        uses: ./
+        with:
+          soloVersion: v0.69.1
+          installBlockNode: true
+          hieroVersion: 'v0.73.0'
+
+      - name: ✅ Validate Block Node Deployment
+        run: |
+          echo "Checking deployed resources..."
+          kubectl get pods -n solo
+          kubectl get svc -n solo
+
+          BLOCK_NODE_POD=""
+          for _ in $(seq 1 60); do
+            BLOCK_NODE_POD=$(kubectl get pods -n solo -o name | grep 'block-node' | head -n 1 || true)
+            if [ -n "${BLOCK_NODE_POD}" ]; then
+              break
+            fi
+            sleep 5
+          done
+
+          if [ -z "${BLOCK_NODE_POD}" ]; then
+            echo "❌ Error: block node pod not found"
+            kubectl get pods -n solo
+            exit 1
+          fi
+
+          echo "Found block node pod: ${BLOCK_NODE_POD}"
+          kubectl wait -n solo --for=condition=Ready "${BLOCK_NODE_POD}" --timeout=300s
+
+  validate-mirror-node:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        with:
+          egress-policy: audit
+
+      - name: 🚀 Checkout Repo
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
       - name: ⚙️ Setup Hiero Solo with MirrorNode
         id: solo
@@ -122,7 +167,7 @@ jobs:
           # Wait for the mirror node to be fully up and running
           sleep 10
 
-          RESPONSE=$(curl -s -w "%{http_code}" -X 'GET' 'http://localhost:5551/api/v1/network/nodes' -H 'accept: application/json' -o response.json)
+          RESPONSE=$(curl -s -w "%{http_code}" -X 'GET' 'http://localhost:38081/api/v1/network/nodes' -H 'accept: application/json' -o response.json)
 
           if [ "$RESPONSE" -ne 200 ]; then
             echo "❌ Error: API request failed with status code $RESPONSE"
@@ -137,12 +182,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@0634a2670c59f64b4a01f0f96f84700a4088b9f0 # v2.12.0
+        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
         with:
           egress-policy: audit
 
       - name: 🚀 Checkout Repo
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
       - name: ⚙️ Setup Hiero Solo with JSON-RPC Relay
         id: solo
@@ -160,6 +205,7 @@ jobs:
           ECDSA_PUBLIC_KEY: ${{ steps.solo.outputs.ecdsaPublicKey }}
           ED25519_ACCOUNT_ID: ${{ steps.solo.outputs.ed25519AccountId }}
           ED25519_PRIVATE_KEY: ${{ steps.solo.outputs.ed25519PrivateKey }}
+          ED25519_PRIVATE_KEY_RAW: ${{ steps.solo.outputs.ed25519PrivateKeyRaw }}
           ED25519_PUBLIC_KEY: ${{ steps.solo.outputs.ed25519PublicKey }}
         run: |
           ${GITHUB_WORKSPACE}/scripts/check-accounts.sh
@@ -176,12 +222,37 @@ jobs:
           echo "ED25519 Private Key: ${{ steps.solo.outputs.ed25519PrivateKey }}"
           echo "ED25519 Public Key: ${{ steps.solo.outputs.ed25519PublicKey }}"
 
-          sleep 30
-          RESPONSE=$(curl -s -w "%{http_code}" -X POST 'http://localhost:7546' \
-            -H 'Content-Type: application/json' \
-            -d '{"jsonrpc":"2.0","method":"eth_chainId","params":[],"id":1}' \
-            -o response.json)
-          if [ "$RESPONSE" -ne 200 ]; then
+          # Port-forwards from the setup step do not carry over to the next step; start one here.
+          # Relay Service name varies by Solo/chart version (e.g. relay-1 vs relay-node1-hedera-json-rpc-relay).
+          RELAY_SVC=""
+          if kubectl get svc relay-node1-hedera-json-rpc-relay -n solo >/dev/null 2>&1; then
+            RELAY_SVC=relay-node1-hedera-json-rpc-relay
+          elif kubectl get svc relay-1 -n solo >/dev/null 2>&1; then
+            RELAY_SVC=relay-1
+          fi
+          if [ -z "${RELAY_SVC}" ]; then
+            echo "❌ Error: JSON-RPC relay service not found (tried relay-node1-hedera-json-rpc-relay, relay-1)"
+            kubectl get svc -n solo
+            exit 1
+          fi
+          echo "Using relay Service: ${RELAY_SVC}"
+          kubectl port-forward "svc/${RELAY_SVC}" -n solo 37546:7546 &
+          PF_PID=$!
+          trap 'kill "${PF_PID}" 2>/dev/null || true' EXIT
+          sleep 2
+
+          RESPONSE=000
+          for _ in $(seq 1 90); do
+            RESPONSE=$(curl -s -w "%{http_code}" -X POST 'http://localhost:37546' \
+              -H 'Content-Type: application/json' \
+              -d '{"jsonrpc":"2.0","method":"eth_chainId","params":[],"id":1}' \
+              -o response.json) || RESPONSE="000"
+            if [ "$RESPONSE" = "200" ]; then
+              break
+            fi
+            sleep 2
+          done
+          if [ "$RESPONSE" != "200" ]; then
             echo "❌ Error: JSON-RPC request failed with status code $RESPONSE"
             echo "Response body:"
             cat response.json
@@ -204,12 +275,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@0634a2670c59f64b4a01f0f96f84700a4088b9f0 # v2.12.0
+        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
         with:
           egress-policy: audit
 
       - name: 🚀 Checkout Repo
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
       - name: ⚙️ Setup Hiero Solo
         id: solo
@@ -233,12 +304,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@0634a2670c59f64b4a01f0f96f84700a4088b9f0 # v2.12.0
+        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
         with:
           egress-policy: audit
 
       - name: 🚀 Checkout Repo
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
 
       - name: ⚙️ Setup Hiero Solo with Mirror Node
         id: solo
