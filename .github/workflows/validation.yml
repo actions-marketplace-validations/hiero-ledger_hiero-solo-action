@@ -8,16 +8,34 @@ on:
       - main
 
 jobs:
+  lint-scripts:
+    runs-on: hl-hsa-lin-md
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: 🚀 Checkout Repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 🔍 ShellCheck
+        run: |
+          if ! command -v shellcheck >/dev/null; then
+            sudo apt-get update -q && sudo apt-get install -y -q shellcheck
+          fi
+          shellcheck scripts/*.sh scripts/lib/*.sh .github/scripts/*.sh
+
   validate-outputs:
-    runs-on: ubuntu-latest
+    runs-on: hl-hsa-lin-md
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
       - name: 🚀 Checkout Repo
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: ⚙️ Setup Hiero Solo
         id: solo
@@ -35,49 +53,18 @@ jobs:
           ED25519_PRIVATE_KEY: ${{ steps.solo.outputs.ed25519PrivateKey }}
           ED25519_PRIVATE_KEY_RAW: ${{ steps.solo.outputs.ed25519PrivateKeyRaw }}
           ED25519_PUBLIC_KEY: ${{ steps.solo.outputs.ed25519PublicKey }}
-        run: ${GITHUB_WORKSPACE}/scripts/check-accounts.sh
-
-  validate-outputs-pre-0440:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
-        with:
-          egress-policy: audit
-
-      - name: 🚀 Checkout Repo
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-
-      - name: ⚙️ Setup Hiero Solo
-        id: solo
-        uses: ./
-        with:
-          soloVersion: '0.43.2'
-
-      - name: ✅ Validate Hiero Solo Outputs
-        env:
-          ACCOUNT_ID: ${{ steps.solo.outputs.accountId }}
-          PRIVATE_KEY: ${{ steps.solo.outputs.privateKey }}
-          PUBLIC_KEY: ${{ steps.solo.outputs.publicKey }}
-          ECDSA_ACCOUNT_ID: ${{ steps.solo.outputs.ecdsaAccountId }}
-          ECDSA_PRIVATE_KEY: ${{ steps.solo.outputs.ecdsaPrivateKey }}
-          ECDSA_PUBLIC_KEY: ${{ steps.solo.outputs.ecdsaPublicKey }}
-          ED25519_ACCOUNT_ID: ${{ steps.solo.outputs.ed25519AccountId }}
-          ED25519_PRIVATE_KEY: ${{ steps.solo.outputs.ed25519PrivateKey }}
-          ED25519_PRIVATE_KEY_RAW: ${{ steps.solo.outputs.ed25519PrivateKeyRaw }}
-          ED25519_PUBLIC_KEY: ${{ steps.solo.outputs.ed25519PublicKey }}
-        run: ${GITHUB_WORKSPACE}/scripts/check-accounts.sh
+        run: ${GITHUB_WORKSPACE}/.github/scripts/check-accounts.sh
 
   validate-hbar-amount:
-    runs-on: ubuntu-latest
+    runs-on: hl-hsa-lin-md
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
       - name: 🚀 Checkout Repo
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: ⚙️ Setup Hiero Solo
         id: solo
@@ -88,26 +75,63 @@ jobs:
       - name: ✅ Validate Solo Account HBAR Amount
         env:
           ACCOUNT_ID: ${{ steps.solo.outputs.accountId }}
-        run: solo ledger account info --account-id "${ACCOUNT_ID}" --deployment "solo-deployment"
+          EXPECTED_BALANCE: '100000001'
+        run: |
+          solo ledger account info --account-id "${ACCOUNT_ID}" --deployment "solo-deployment" | tee account_info.txt
+          BALANCE=$(python3 "${GITHUB_WORKSPACE}/extractAccountAsJson.py" < account_info.txt | jq -r '.balance')
+          if [ "${BALANCE}" != "${EXPECTED_BALANCE}" ]; then
+            echo "❌ Error: account ${ACCOUNT_ID} holds ${BALANCE} HBAR, expected ${EXPECTED_BALANCE}"
+            exit 1
+          fi
+          echo "✅ Account ${ACCOUNT_ID} holds ${BALANCE} HBAR"
 
-  validate-block-node:
-    runs-on: ubuntu-latest
+  validate-shard-realm:
+    runs-on: hl-hsa-lin-md
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
       - name: 🚀 Checkout Repo
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: ⚙️ Setup Hiero Solo with custom shard and realm
+        id: solo
+        uses: ./
+        with:
+          shard: '1'
+          realm: '2'
+
+      - name: ✅ Validate account IDs use the custom shard and realm
+        env:
+          ECDSA_ACCOUNT_ID: ${{ steps.solo.outputs.ecdsaAccountId }}
+          ED25519_ACCOUNT_ID: ${{ steps.solo.outputs.ed25519AccountId }}
+        run: |
+          for account_id in "${ECDSA_ACCOUNT_ID}" "${ED25519_ACCOUNT_ID}"; do
+            if [[ ! "${account_id}" =~ ^1\.2\.[0-9]+$ ]]; then
+              echo "❌ Error: expected an account ID in shard 1, realm 2, got '${account_id}'"
+              exit 1
+            fi
+            echo "✅ ${account_id}"
+          done
+
+  validate-block-node:
+    runs-on: hl-hsa-lin-md
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: 🚀 Checkout Repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: ⚙️ Setup Hiero Solo with Block Node
         id: solo
         uses: ./
         with:
-          soloVersion: v0.69.1
           installBlockNode: true
-          hieroVersion: 'v0.73.0'
 
       - name: ✅ Validate Block Node Deployment
         run: |
@@ -134,15 +158,15 @@ jobs:
           kubectl wait -n solo --for=condition=Ready "${BLOCK_NODE_POD}" --timeout=300s
 
   validate-mirror-node:
-    runs-on: ubuntu-latest
+    runs-on: hl-hsa-lin-md
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
       - name: 🚀 Checkout Repo
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: ⚙️ Setup Hiero Solo with MirrorNode
         id: solo
@@ -164,13 +188,46 @@ jobs:
           echo "ED25519 Private Key: ${{ steps.solo.outputs.ed25519PrivateKey }}"
           echo "ED25519 Public Key: ${{ steps.solo.outputs.ed25519PublicKey }}"
 
-          # Wait for the mirror node to be fully up and running
-          sleep 10
+          # Wait for the actual Kubernetes-level readiness signal instead of guessing with a fixed
+          # sleep: the restjava pod's image pull + JVM start can take a while, especially right
+          # after the mirror node deploy step returns.
+          kubectl wait -n solo --for=condition=Ready pod -l app.kubernetes.io/name=restjava --timeout=300s
 
-          RESPONSE=$(curl -s -w "%{http_code}" -X 'GET' 'http://localhost:38081/api/v1/network/nodes' -H 'accept: application/json' -o response.json)
+          # The setup step's own backgrounded port-forward for restjava may still be holding its
+          # port but no longer actually forwarding traffic (a kubectl port-forward tunnel can go
+          # dead without releasing its listening socket). Use a different local port so we always
+          # get a fresh, known-good tunnel instead of racing/reusing that one.
+          MIRROR_RESTJAVA_LOCAL_PORT=18084
+          # Same label the readiness wait above uses, so the Service is found without depending on
+          # the mirror release name Solo chose.
+          RESTJAVA_SVC=$(kubectl get svc -n solo -l app.kubernetes.io/name=restjava -o name | head -n1)
+          if [ -z "${RESTJAVA_SVC}" ]; then
+            echo "❌ Error: mirror node restjava service not found (label app.kubernetes.io/name=restjava)"
+            kubectl get svc -n solo
+            exit 1
+          fi
+          kubectl port-forward "${RESTJAVA_SVC}" -n solo "${MIRROR_RESTJAVA_LOCAL_PORT}:80" &
+          PF_PID=$!
+          trap 'kill "${PF_PID}" 2>/dev/null || true' EXIT
+          sleep 2
 
-          if [ "$RESPONSE" -ne 200 ]; then
-            echo "❌ Error: API request failed with status code $RESPONSE"
+          # /api/v1/network/nodes is served by the Java REST module (javaRestApiPort), not the
+          # JS REST module (mirrorNodePortRest) - mirror-node moved this endpoint there.
+          # The pod is Ready by now, but poll a few times anyway in case the freshly started
+          # port-forward itself needs a beat to finish establishing its tunnel.
+          MAX_ATTEMPTS=10
+          RESPONSE=000
+          for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
+            RESPONSE=$(curl -s -w "%{http_code}" -X 'GET' "http://localhost:${MIRROR_RESTJAVA_LOCAL_PORT}/api/v1/network/nodes" -H 'accept: application/json' -o response.json || echo "000")
+            if [ "${RESPONSE}" = "200" ]; then
+              break
+            fi
+            echo "Mirror node API not ready yet (attempt ${attempt}/${MAX_ATTEMPTS}, status ${RESPONSE}), retrying in 3s..."
+            sleep 3
+          done
+
+          if [ "${RESPONSE}" != "200" ]; then
+            echo "❌ Error: API request failed with status code ${RESPONSE} after ${MAX_ATTEMPTS} attempts"
             cat response.json
             exit 1
           else
@@ -178,16 +235,62 @@ jobs:
             cat response.json
           fi
 
-  validate-json-rpc-relay:
-    runs-on: ubuntu-latest
+  validate-mirror-node-ingress:
+    runs-on: hl-hsa-lin-md
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
       - name: 🚀 Checkout Repo
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: ⚙️ Setup Hiero Solo with the Mirror Node Ingress
+        uses: ./
+        with:
+          enableMirrorIngress: true
+
+      - name: ✅ Validate the JS and Java REST APIs through the Ingress
+        run: |
+          # The JS REST API serves /accounts and the Java REST API serves /network/nodes; one base URL reaches
+          # both through the ingress.
+          kubectl wait -n solo --for=condition=Ready pod -l app.kubernetes.io/name=restjava --timeout=300s
+
+          INGRESS_URL="http://localhost:38081"
+          MAX_ATTEMPTS=10
+          for path in "/api/v1/accounts?limit=1" "/api/v1/network/nodes"; do
+            RESPONSE=000
+            for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
+              RESPONSE=$(curl -s -w "%{http_code}" "${INGRESS_URL}${path}" -H 'accept: application/json' -o response.json || echo "000")
+              if [ "${RESPONSE}" = "200" ]; then
+                break
+              fi
+              echo "${path} not ready yet (attempt ${attempt}/${MAX_ATTEMPTS}, status ${RESPONSE}), retrying in 3s..."
+              sleep 3
+            done
+
+            if [ "${RESPONSE}" != "200" ]; then
+              echo "❌ Error: ${INGRESS_URL}${path} failed with status code ${RESPONSE} after ${MAX_ATTEMPTS} attempts"
+              cat response.json
+              kubectl get svc,ingress -n solo
+              exit 1
+            fi
+            echo "✅ ${path} answered through the ingress"
+            cat response.json
+            echo
+          done
+
+  validate-json-rpc-relay:
+    runs-on: hl-hsa-lin-md
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: 🚀 Checkout Repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: ⚙️ Setup Hiero Solo with JSON-RPC Relay
         id: solo
@@ -208,7 +311,7 @@ jobs:
           ED25519_PRIVATE_KEY_RAW: ${{ steps.solo.outputs.ed25519PrivateKeyRaw }}
           ED25519_PUBLIC_KEY: ${{ steps.solo.outputs.ed25519PublicKey }}
         run: |
-          ${GITHUB_WORKSPACE}/scripts/check-accounts.sh
+          ${GITHUB_WORKSPACE}/.github/scripts/check-accounts.sh
 
           # Log Account details for Generic (ED25519), ECDSA, and ED25519
           echo "Generic Account ID (ED25519): ${{ steps.solo.outputs.accountId }}"
@@ -222,28 +325,27 @@ jobs:
           echo "ED25519 Private Key: ${{ steps.solo.outputs.ed25519PrivateKey }}"
           echo "ED25519 Public Key: ${{ steps.solo.outputs.ed25519PublicKey }}"
 
-          # Port-forwards from the setup step do not carry over to the next step; start one here.
-          # Relay Service name varies by Solo/chart version (e.g. relay-1 vs relay-node1-hedera-json-rpc-relay).
-          RELAY_SVC=""
-          if kubectl get svc relay-node1-hedera-json-rpc-relay -n solo >/dev/null 2>&1; then
-            RELAY_SVC=relay-node1-hedera-json-rpc-relay
-          elif kubectl get svc relay-1 -n solo >/dev/null 2>&1; then
-            RELAY_SVC=relay-1
-          fi
+          # Look the Service up by the label Solo sets, which skips the "-ws" websocket Service.
+          RELAY_SVC=$(kubectl get svc -n solo -l app.kubernetes.io/name=relay -o name | head -n1)
           if [ -z "${RELAY_SVC}" ]; then
-            echo "❌ Error: JSON-RPC relay service not found (tried relay-node1-hedera-json-rpc-relay, relay-1)"
+            echo "❌ Error: JSON-RPC relay service not found (label app.kubernetes.io/name=relay)"
             kubectl get svc -n solo
             exit 1
           fi
           echo "Using relay Service: ${RELAY_SVC}"
-          kubectl port-forward "svc/${RELAY_SVC}" -n solo 37546:7546 &
+
+          # The setup step already forwards the relay on 37546, but a kubectl port-forward tunnel
+          # can go dead while still holding its listening socket. Use a dedicated local port so this
+          # check always gets a fresh, known-good tunnel instead of racing that one for 37546.
+          RELAY_LOCAL_PORT=17546
+          kubectl port-forward "${RELAY_SVC}" -n solo "${RELAY_LOCAL_PORT}:7546" &
           PF_PID=$!
           trap 'kill "${PF_PID}" 2>/dev/null || true' EXIT
           sleep 2
 
           RESPONSE=000
           for _ in $(seq 1 90); do
-            RESPONSE=$(curl -s -w "%{http_code}" -X POST 'http://localhost:37546' \
+            RESPONSE=$(curl -s -w "%{http_code}" -X POST "http://localhost:${RELAY_LOCAL_PORT}" \
               -H 'Content-Type: application/json' \
               -d '{"jsonrpc":"2.0","method":"eth_chainId","params":[],"id":1}' \
               -o response.json) || RESPONSE="000"
@@ -272,15 +374,15 @@ jobs:
           cat response.json
 
   validate-grpc-connections:
-    runs-on: ubuntu-latest
+    runs-on: hl-hsa-lin-md
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
       - name: 🚀 Checkout Repo
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: ⚙️ Setup Hiero Solo
         id: solo
@@ -297,19 +399,19 @@ jobs:
         env:
           INSTALL_MIRROR_NODE: false
         run: |
-          chmod +x ${GITHUB_WORKSPACE}/scripts/check-grpc-connections.sh
-          bash ${GITHUB_WORKSPACE}/scripts/check-grpc-connections.sh
+          chmod +x ${GITHUB_WORKSPACE}/.github/scripts/check-grpc-connections.sh
+          bash ${GITHUB_WORKSPACE}/.github/scripts/check-grpc-connections.sh
 
   validate-grpc-connections-with-mirror:
-    runs-on: ubuntu-latest
+    runs-on: hl-hsa-lin-md
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
       - name: 🚀 Checkout Repo
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: ⚙️ Setup Hiero Solo with Mirror Node
         id: solo
@@ -328,5 +430,5 @@ jobs:
         env:
           INSTALL_MIRROR_NODE: true
         run: |
-          chmod +x ${GITHUB_WORKSPACE}/scripts/check-grpc-connections.sh
-          bash ${GITHUB_WORKSPACE}/scripts/check-grpc-connections.sh
+          chmod +x ${GITHUB_WORKSPACE}/.github/scripts/check-grpc-connections.sh
+          bash ${GITHUB_WORKSPACE}/.github/scripts/check-grpc-connections.sh

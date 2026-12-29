@@ -3,7 +3,7 @@ description: "Run a Hiero based network by using the solo tool"
 inputs:
   installMirrorNode:
     description: "Defines if a mirror node should be installed"
-    required: true
+    required: false
     default: false
     type: boolean
   installBlockNode:
@@ -12,13 +12,13 @@ inputs:
     default: false
     type: boolean
   hieroVersion:
-    description: "Version of Hiero consensus node to be used"
+    description: "Version of Hiero consensus node to be used. Leave empty to use the version the selected Solo release is tested against."
     required: false
-    default: "v0.72.0"
+    default: ""
   mirrorNodeVersion:
-    description: "Version of the mirror node to be used"
+    description: "Version of the mirror node to be used. Leave empty to use the version the selected Solo release is tested against."
     required: false
-    default: "v0.151.0"
+    default: ""
   mirrorNodePortRest:
     description: "Port for Mirror Node REST API"
     required: false
@@ -31,6 +31,15 @@ inputs:
     description: "Port for Mirror Node WEB3 REST"
     required: false
     default: "8545"
+  enableMirrorIngress:
+    description: "Expose the mirror node through its ingress on mirrorNodePortIngress, which routes each REST, Java REST and web3 path to the service that serves it. Installs a mirror node."
+    required: false
+    default: false
+    type: boolean
+  mirrorNodePortIngress:
+    description: "Port for the mirror node ingress (only if enableMirrorIngress or installRelay is enabled)"
+    required: false
+    default: "38081"
   installRelay:
     description: "Install JSON-RPC-Relay"
     required: false
@@ -53,9 +62,9 @@ inputs:
     required: false
     default: "35211"
   soloVersion:
-    description: "Version of Solo CLI to install"
+    description: "Version of Solo CLI to install (0.44.0 or newer)"
     required: false
-    default: "0.82.1"
+    default: "0.99.0"
   javaRestApiPort:
     description: "Port for Java-based REST API"
     required: false
@@ -73,6 +82,14 @@ inputs:
     description: "Amount of HBAR to be assigned to the created accounts"
     required: false
     default: "10000000"
+  shard:
+    description: "Shard number of the network. Non-zero values require consensus node v0.61.0 or newer."
+    required: false
+    default: "0"
+  realm:
+    description: "Realm number of the network. Non-zero values require consensus node v0.61.0 or newer."
+    required: false
+    default: "0"
 outputs:
   accountId:
     description: "Account ID of the generated ED25519 account (default for simplicity)"
@@ -109,402 +126,100 @@ outputs:
     value: ${{ steps.create-ed25519.outputs.privateKeyRaw }}
 runs:
   using: "composite"
+  # Every step delegates to a script under scripts/; inputs reach the scripts only through env.
   steps:
-    - name: Print inputs
+    - name: Validate inputs
       shell: bash
-      run: |
-        echo "installMirrorNode: ${{ inputs.installMirrorNode }}"
-        echo "is installMirrorNode: ${{ inputs.installMirrorNode == 'true' }}"
-        echo "installBlockNode: ${{ inputs.installBlockNode }}"
-        echo "is installBlockNode: ${{ inputs.installBlockNode == 'true' }}"
-
-    - name: Validate Node.js version
-      shell: bash
-      run: |
-        NODE_VERSION="${{ inputs.nodeVersion }}"
-        MAJOR_VERSION=$(echo "${NODE_VERSION}" | grep -oE '^[0-9]+')
-        if [ -z "${MAJOR_VERSION}" ] || [ "${MAJOR_VERSION}" -lt 22 ]; then
-          echo "::error::Node.js version must be 22 or higher. Solo does not support Node.js < 22. Got: ${NODE_VERSION}"
-          exit 1
-        fi
+      env:
+        NODE_VERSION: ${{ inputs.nodeVersion }}
+        SOLO_VERSION: ${{ inputs.soloVersion }}
+        HIERO_VERSION: ${{ inputs.hieroVersion }}
+        SHARD: ${{ inputs.shard }}
+        REALM: ${{ inputs.realm }}
+      run: bash "${{ github.action_path }}/scripts/validate-action-inputs.sh"
 
     - name: Setup Java
-      uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
       with:
         distribution: temurin
         java-version: 21
 
     - name: Setup Node
-      uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ inputs.nodeVersion }}
 
-    - name: Install WGet CLI
-      shell: bash
-      run: sudo apt-get update && sudo apt-get install -y wget
-
-    - name: Install Python
-      uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+    - name: Setup Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: "3.10"
 
     - name: Setup Kind
-      uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0
+      uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
       with:
         install_only: true
-        node_image: kindest/node:v1.32.2@sha256:3966f21e12b760f6585bde7140cae5e8cdc0e52b37a6f90ce39834b6e72e3f49
+        node_image: kindest/node:v1.32.2@sha256:f226345927d7e348497136874b6d207e0b32cc52154ad8323129352923a3142f
         version: v0.29.0
         kubectl_version: v1.32.2
         verbosity: 3
         wait: 120s
 
-    - name: Install Helm
-      shell: bash
-      run: |
-        set -euo pipefail
-        HELM_VERSION=v3.14.2
-        curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar xz -C /tmp
-        sudo mv /tmp/linux-amd64/helm /usr/local/bin/helm
-        helm version
-
-    - name: Cleanup Previous Runs
-      shell: bash
-      run: |
-        rm -rf ~/.solo
-        kind delete cluster --name solo-e2e || true
-
-    - name: Install Solo
+    - name: Install Solo CLI
       shell: bash
       env:
-        SOLO_VERSION_INPUT: ${{ inputs.soloVersion }}
-      run: |
-        set -euo pipefail
-        version="${SOLO_VERSION_INPUT#v}"
-        if [[ "$(printf '%s\n' "${version}" "0.44.0" | sort -V | head -n1)" == "0.44.0" ]]; then
-          npm install -g "@hiero-ledger/solo@${version}"
-        else
-          npm install -g "@hashgraph/solo@${version}"
-        fi
-        solo --version
+        SOLO_VERSION: ${{ inputs.soloVersion }}
+      run: bash "${{ github.action_path }}/scripts/install-solo.sh"
 
-    # Solo version has changed command values after 0.44.0. Commands should be executed based on
-    # https://github.com/hiero-ledger/solo/blob/main/docs/site/content/en/docs/cli-migrations.md
-    - name: Check Solo Version
-      id: check-solo-version
-      shell: bash
-      run: |
-        version=$(solo --version | grep Version | awk '{print $3}')
-        solo_ge_0440=$([[ "$(printf '%s\n' "${version}" "0.44.0" | sort -V | head -n1)" == "0.44.0" ]] && echo "true" || echo "false")
-        echo "solo-ge-0440=${solo_ge_0440}" >> "${GITHUB_OUTPUT}"
-
-    - name: Deploy Solo Test Network
+    - name: Deploy consensus network
       shell: bash
       env:
-        SOLO_CLUSTER_NAME: solo-e2e
-        SOLO_NAMESPACE: solo
-        SOLO_CLUSTER_SETUP_NAMESPACE: solo-cluster
-        SOLO_DEPLOYMENT: solo-deployment
         HIERO_VERSION: ${{ inputs.hieroVersion }}
         INSTALL_BLOCK_NODE: ${{ inputs.installBlockNode }}
-        SOLO_GE_0440: ${{ steps.check-solo-version.outputs.solo-ge-0440 }}
         DUAL_MODE: ${{ inputs.dualMode }}
-      run: |
-        # Create a Kubernetes cluster using kind
-        kind create cluster -n ${SOLO_CLUSTER_NAME}
+        HAPROXY_PORT: ${{ inputs.haproxyPort }}
+        GRPC_PROXY_PORT: ${{ inputs.grpcProxyPort }}
+        DUAL_MODE_GRPC_PROXY_PORT: ${{ inputs.dualModeGrpcProxyPort }}
+        SHARD: ${{ inputs.shard }}
+        REALM: ${{ inputs.realm }}
+      run: bash "${{ github.action_path }}/scripts/deploy-consensus-network.sh"
 
-        # Initialize the Solo CLI configuration
-        solo init --dev
-
-        # Determine number of nodes based on dual mode
-        if [[ "${DUAL_MODE}" == "true" ]]; then
-          NUM_NODES=2
-          NODE_IDS="node1,node2"
-        else
-          NUM_NODES=1
-          NODE_IDS="node1"
-        fi
-
-        echo "Deploying ${NUM_NODES} consensus node(s)..."
-
-        if [[ "${SOLO_GE_0440}" == "true" ]]; then
-          echo "::debug::Using Solo CLI commands for version >= 0.44.0"
-          # Connect the Solo CLI to the kind cluster using a cluster reference name
-          solo cluster-ref config connect --cluster-ref kind-${SOLO_CLUSTER_NAME} --context kind-${SOLO_CLUSTER_NAME} --dev
-          # Create deployment
-          solo deployment config create -n ${SOLO_NAMESPACE} --deployment ${SOLO_DEPLOYMENT} --dev
-
-          # Add the kind cluster to the deployment
-          solo deployment cluster attach --deployment ${SOLO_DEPLOYMENT} --cluster-ref kind-${SOLO_CLUSTER_NAME} --num-consensus-nodes ${NUM_NODES} --dev
-
-          # Generate node keys
-          solo keys consensus generate --gossip-keys --tls-keys -i ${NODE_IDS} --deployment ${SOLO_DEPLOYMENT} --dev
-
-          # Setup the Solo cluster (shared components namespace)
-          solo cluster-ref config setup -s ${SOLO_CLUSTER_SETUP_NAMESPACE} --dev
-
-          # Optionally deploy a block node before the consensus network is deployed.
-          if [[ "${INSTALL_BLOCK_NODE}" == "true" ]]; then
-            solo block node add --cluster-ref kind-${SOLO_CLUSTER_NAME} --deployment ${SOLO_DEPLOYMENT} --release-tag ${HIERO_VERSION} --dev
-          fi
-
-          # Deploy network
-          solo consensus network deploy -i ${NODE_IDS} --deployment ${SOLO_DEPLOYMENT} --release-tag ${HIERO_VERSION} --dev
-
-          # Setup and start nodes
-          solo consensus node setup -i ${NODE_IDS} --deployment ${SOLO_DEPLOYMENT} --release-tag ${HIERO_VERSION} --quiet-mode --dev
-          solo consensus node start -i ${NODE_IDS} --deployment ${SOLO_DEPLOYMENT} --dev
-        else
-          echo "::debug::Using Solo CLI commands for version < 0.44.0"
-          solo cluster-ref connect --cluster-ref kind-${SOLO_CLUSTER_NAME} --context kind-${SOLO_CLUSTER_NAME} --dev
-          solo deployment create -n ${SOLO_NAMESPACE} --deployment ${SOLO_DEPLOYMENT} --dev
-          solo deployment add-cluster --deployment ${SOLO_DEPLOYMENT} --cluster-ref kind-${SOLO_CLUSTER_NAME} --num-consensus-nodes ${NUM_NODES} --dev
-          
-          # Generate node keys
-          solo node keys --gossip-keys --tls-keys -i ${NODE_IDS} --deployment ${SOLO_DEPLOYMENT} --dev
-          
-          solo cluster-ref setup -s ${SOLO_CLUSTER_SETUP_NAMESPACE} --dev
-
-          # Optionally deploy a block node before the consensus network is deployed.
-          if [[ "${INSTALL_BLOCK_NODE}" == "true" ]]; then
-            solo block node add --cluster-ref kind-${SOLO_CLUSTER_NAME} --deployment ${SOLO_DEPLOYMENT} --release-tag ${HIERO_VERSION} --dev
-          fi
-          
-          # Deploy network
-          solo network deploy -i ${NODE_IDS} --deployment ${SOLO_DEPLOYMENT} --release-tag ${HIERO_VERSION} --dev
-          
-          # Setup and start nodes
-          solo node setup -i ${NODE_IDS} --deployment ${SOLO_DEPLOYMENT} --release-tag ${HIERO_VERSION} --quiet-mode --dev
-          solo node start -i ${NODE_IDS} --deployment ${SOLO_DEPLOYMENT} --dev
-        fi
-
-        # Debug: List services in the solo namespace
-        echo "Listing services in namespace ${SOLO_NAMESPACE}:"
-        kubectl get svc -n ${SOLO_NAMESPACE}
-
-        # Debug: Show current user
-        echo "Current user: $(whoami)"
-
-        # Add entries to /etc/hosts for easier access (requires sudo)
-        echo "Attempting to add entries to /etc/hosts..."
-        if sudo -n true 2>/dev/null; then
-          echo "127.0.0.1 network-node1-svc.${SOLO_NAMESPACE}.svc.cluster.local" | sudo tee -a /etc/hosts
-          echo "127.0.0.1 envoy-proxy-node1-svc.${SOLO_NAMESPACE}.svc.cluster.local" | sudo tee -a /etc/hosts
-          if [[ "${DUAL_MODE}" == "true" ]]; then
-            echo "127.0.0.1 network-node2-svc.${SOLO_NAMESPACE}.svc.cluster.local" | sudo tee -a /etc/hosts
-            echo "127.0.0.1 envoy-proxy-node2-svc.${SOLO_NAMESPACE}.svc.cluster.local" | sudo tee -a /etc/hosts
-          fi
-          echo "Successfully added entries to /etc/hosts"
-        else
-          echo "⚠️  No sudo access available, skipping /etc/hosts update"
-          echo "Nodes can still be accessed via localhost:${{ inputs.haproxyPort }} and localhost:36211 (dual mode)"
-        fi
-
-        # Port forward HAProxy for node1 (only if service exists)
-        if kubectl get svc haproxy-node1-svc -n ${SOLO_NAMESPACE} >/dev/null 2>&1; then
-          kubectl port-forward svc/haproxy-node1-svc -n ${SOLO_NAMESPACE} ${{ inputs.haproxyPort }}:50211 &
-        else
-          echo "HAProxy service haproxy-node1-svc not found, skipping port-forward"
-        fi
-
-        # Port forward services for node2 if dual mode is enabled
-        if [[ "${DUAL_MODE}" == "true" ]]; then
-          # Port forward HAProxy for node2 (only if service exists)
-          if kubectl get svc haproxy-node2-svc -n ${SOLO_NAMESPACE} >/dev/null 2>&1; then
-            kubectl port-forward svc/haproxy-node2-svc -n ${SOLO_NAMESPACE} 36211:50211 &
-            echo "HAProxy for node2 is accessible on port 36211"
-          else
-            echo "HAProxy service haproxy-node2-svc not found, skipping port-forward"
-          fi
-
-          # Port forward gRPC proxy for node2 (only if service exists)
-          if kubectl get svc envoy-proxy-node2-svc -n ${SOLO_NAMESPACE} >/dev/null 2>&1; then
-            kubectl port-forward svc/envoy-proxy-node2-svc -n ${SOLO_NAMESPACE} ${{ inputs.dualModeGrpcProxyPort }}:8080 &
-            echo "gRPC proxy for node2 is accessible on port ${{ inputs.dualModeGrpcProxyPort }}"
-          else
-            echo "gRPC proxy service envoy-proxy-node2-svc not found, skipping port-forward"
-          fi
-        fi
-
-        # Port forward gRPC proxy (only if service exists)
-        if kubectl get svc envoy-proxy-node1-svc -n ${SOLO_NAMESPACE} >/dev/null 2>&1; then
-          kubectl port-forward svc/envoy-proxy-node1-svc -n ${SOLO_NAMESPACE} ${{ inputs.grpcProxyPort }}:8080 &
-        else
-          echo "gRPC proxy service envoy-proxy-node1-svc not found, skipping port-forward"
-        fi
-
-    # Mirror node is required when installRelay is true (relay expects mirror-ingress-controller).
-    - name: Deploy MirrorNode
-      if: ${{ inputs.installMirrorNode == 'true' || inputs.installRelay == 'true' }} # see https://github.com/actions/runner/issues/2238
+    # The relay needs the mirror node's ingress controller, so installRelay, like enableMirrorIngress, implies a mirror
+    # node with its ingress.
+    - name: Deploy mirror node
+      if: ${{ inputs.installMirrorNode == 'true' || inputs.installRelay == 'true' || inputs.enableMirrorIngress == 'true' }} # see https://github.com/actions/runner/issues/2238
       shell: bash
       env:
-        SOLO_NAMESPACE: solo
-        SOLO_DEPLOYMENT: solo-deployment
-        SOLO_CLUSTER_NAME: solo-e2e
         MIRROR_NODE_VERSION: ${{ inputs.mirrorNodeVersion }}
-        SOLO_GE_0440: ${{ steps.check-solo-version.outputs.solo-ge-0440 }}
-        # Relay requires mirror-ingress-controller; --enable-ingress installs it.
-        ENABLE_INGRESS: ${{ inputs.installRelay == 'true' }}
-      run: |
-        ENABLE_INGRESS_FLAG=""
-        if [[ "${ENABLE_INGRESS}" == "true" ]]; then
-          ENABLE_INGRESS_FLAG="--enable-ingress"
-        fi
-        if [[ "${SOLO_GE_0440}" == "true" ]]; then
-          solo mirror node add --cluster-ref kind-${SOLO_CLUSTER_NAME} --deployment ${SOLO_DEPLOYMENT} --mirror-node-version ${MIRROR_NODE_VERSION} --pinger ${ENABLE_INGRESS_FLAG} --dev
-        else
-          solo mirror-node deploy --cluster-ref kind-${SOLO_CLUSTER_NAME} --deployment ${SOLO_DEPLOYMENT} --mirror-node-version ${MIRROR_NODE_VERSION} --pinger ${ENABLE_INGRESS_FLAG} --dev
-        fi
+        ENABLE_INGRESS: ${{ inputs.installRelay == 'true' || inputs.enableMirrorIngress == 'true' }}
+        MIRROR_NODE_PORT_INGRESS: ${{ inputs.mirrorNodePortIngress }}
+        MIRROR_NODE_PORT_REST: ${{ inputs.mirrorNodePortRest }}
+        MIRROR_NODE_PORT_GRPC: ${{ inputs.mirrorNodePortGrpc }}
+        MIRROR_NODE_PORT_WEB3_REST: ${{ inputs.mirrorNodePortWeb3Rest }}
+        JAVA_REST_API_PORT: ${{ inputs.javaRestApiPort }}
+      run: bash "${{ github.action_path }}/scripts/deploy-mirror-node.sh"
 
-        # Debug: List services in the solo namespace
-        echo "Listing services in namespace ${SOLO_NAMESPACE}:"
-        kubectl get svc -n ${SOLO_NAMESPACE}
-        # Port forward mirror node REST API (only if service exists)
-        if kubectl get svc mirror-1-rest -n ${SOLO_NAMESPACE} >/dev/null 2>&1; then
-          kubectl port-forward svc/mirror-1-rest -n ${SOLO_NAMESPACE} ${{ inputs.mirrorNodePortRest }}:80 &
-        else
-          echo "Mirror node service mirror-1-rest not found, skipping port-forward"
-        fi
-        # Port forward mirror node gRPC (only if service exists)
-        if kubectl get svc mirror-1-grpc -n ${SOLO_NAMESPACE} >/dev/null 2>&1; then
-          kubectl port-forward svc/mirror-1-grpc -n ${SOLO_NAMESPACE} ${{ inputs.mirrorNodePortGrpc }}:5600 &
-        else
-          echo "Mirror node service mirror-1-grpc not found, skipping port-forward"
-        fi
-        # Port forward mirror node web3 (only if service exists)
-        if kubectl get svc mirror-1-web3 -n ${SOLO_NAMESPACE} >/dev/null 2>&1; then
-          kubectl port-forward svc/mirror-1-web3 -n ${SOLO_NAMESPACE} ${{ inputs.mirrorNodePortWeb3Rest }}:80 &
-        else
-          echo "Mirror node service mirror-1-web3 not found, skipping port-forward"
-        fi
-        # Port forward Java REST API (only if service exists)
-        if kubectl get svc mirror-1-restjava -n ${SOLO_NAMESPACE} >/dev/null 2>&1; then
-          kubectl port-forward svc/mirror-1-restjava -n ${SOLO_NAMESPACE} ${{ inputs.javaRestApiPort }}:80 &
-        else
-          echo "Java REST API service mirror-1-restjava not found, skipping port-forward"
-        fi
-
-    - name: Deploy JSON-RPC-Relay
+    - name: Deploy JSON-RPC relay
       if: ${{ inputs.installRelay == 'true' }}
       shell: bash
       env:
-        SOLO_NAMESPACE: solo
-        SOLO_DEPLOYMENT: solo-deployment
-        SOLO_GE_0440: ${{ steps.check-solo-version.outputs.solo-ge-0440 }}
-      run: |
-        RELAY_VALUES_FILE="${GITHUB_WORKSPACE}/relay-low-resources.yaml"
-        RELAY_VALUES_FLAG=""
-        if [[ -f "${RELAY_VALUES_FILE}" ]]; then
-          RELAY_VALUES_FLAG="--values-file ${RELAY_VALUES_FILE}"
-        fi
-        if [[ "${SOLO_GE_0440}" == "true" ]]; then
-          solo relay node add -i node1 --deployment ${SOLO_DEPLOYMENT} --dev ${RELAY_VALUES_FLAG}
-        else
-          solo relay deploy -i node1 --deployment ${SOLO_DEPLOYMENT} --dev ${RELAY_VALUES_FLAG}
-        fi
-        echo "JSON-RPC-Relay installed successfully"
+        RELAY_PORT: ${{ inputs.relayPort }}
+      run: bash "${{ github.action_path }}/scripts/deploy-json-rpc-relay.sh"
 
-        # Debug: List services in the solo namespace
-        echo "Listing services in namespace ${SOLO_NAMESPACE}:"
-        kubectl get svc -n ${SOLO_NAMESPACE}
-
-        # Port forward JSON-RPC-Relay (only if service exists)
-        if kubectl get svc relay-node1-hedera-json-rpc-relay -n ${SOLO_NAMESPACE} >/dev/null 2>&1; then
-          kubectl port-forward svc/relay-node1-hedera-json-rpc-relay -n ${SOLO_NAMESPACE} ${{ inputs.relayPort }}:7546 &
-        else
-          echo "JSON-RPC-Relay service relay-node1-hedera-json-rpc-relay not found, Skipping port-forward"
-        fi
-
-    - name: Create ECDSA Account
+    - name: Create ECDSA account
       id: create-ecdsa
       shell: bash
       env:
-        GITHUB_ACTION_PATH: ${{ github.action_path }}
-        SOLO_NAMESPACE: solo
-        SOLO_DEPLOYMENT: solo-deployment
         HBAR_AMOUNT: ${{ inputs.hbarAmount || 10000000 }}
-        SOLO_GE_0440: ${{ steps.check-solo-version.outputs.solo-ge-0440 }}
-      run: |
-        echo "Creating ECDSA account..."
+      run: bash "${{ github.action_path }}/scripts/create-funded-account.sh" ecdsa
 
-        if [[ "${SOLO_GE_0440}" == "true" ]]; then
-          solo ledger account create --generate-ecdsa-key --deployment ${SOLO_DEPLOYMENT} --dev > account_create_output_ecdsa.txt
-        else
-          solo account create --generate-ecdsa-key --deployment ${SOLO_DEPLOYMENT} --dev > account_create_output_ecdsa.txt
-        fi
-
-        cat account_create_output_ecdsa.txt
-        JSON=$(cat account_create_output_ecdsa.txt | python3 ${GITHUB_ACTION_PATH}/extractAccountAsJson.py) || {
-          echo "Error: Python script extractAccountAsJson.py failed"
-          exit 1
-        }
-
-        export ACCOUNT_ID=$(echo ${JSON} | jq -r '.accountId')
-        export ACCOUNT_PUBLIC_KEY=$(echo ${JSON} | jq -r '.publicKey')
-        export ACCOUNT_PRIVATE_KEY=$(kubectl get secret account-key-${ACCOUNT_ID} -n ${SOLO_NAMESPACE} -o jsonpath='{.data.privateKey}' | base64 -d | xargs)
-
-        if [[ "${SOLO_GE_0440}" == "true" ]]; then
-          solo ledger account update --account-id "${ACCOUNT_ID}" --hbar-amount "${HBAR_AMOUNT}" --deployment "${SOLO_DEPLOYMENT}" --dev
-        else
-          solo account update --account-id "${ACCOUNT_ID}" --hbar-amount "${HBAR_AMOUNT}" --deployment "${SOLO_DEPLOYMENT}" --dev
-        fi
-
-        echo "accountId=${ACCOUNT_ID}"
-        echo "publicKey=${ACCOUNT_PUBLIC_KEY}"
-        echo "privateKey=${ACCOUNT_PRIVATE_KEY}"
-        echo "accountId=${ACCOUNT_ID}" >> ${GITHUB_OUTPUT}
-        echo "publicKey=${ACCOUNT_PUBLIC_KEY}" >> ${GITHUB_OUTPUT}
-        echo "privateKey=${ACCOUNT_PRIVATE_KEY}" >> ${GITHUB_OUTPUT}
-
-    - name: Create ED25519 Account
+    - name: Create ED25519 account
       id: create-ed25519
       shell: bash
       env:
-        GITHUB_ACTION_PATH: ${{ github.action_path }}
-        SOLO_NAMESPACE: solo
-        SOLO_DEPLOYMENT: solo-deployment
         HBAR_AMOUNT: ${{ inputs.hbarAmount || 10000000 }}
-        SOLO_GE_0440: ${{ steps.check-solo-version.outputs.solo-ge-0440 }}
-      run: |
-        echo "Creating ED25519 account..."
-        if [[ "${SOLO_GE_0440}" == "true" ]]; then
-          solo ledger account create --deployment ${SOLO_DEPLOYMENT} --dev > account_create_output_ed25519.txt
-        else
-          solo account create --deployment ${SOLO_DEPLOYMENT} --dev > account_create_output_ed25519.txt
-        fi
-
-        cat account_create_output_ed25519.txt
-        JSON=$(cat account_create_output_ed25519.txt | python3 ${GITHUB_ACTION_PATH}/extractAccountAsJson.py) || {
-          echo "Error: Python script extractAccountAsJson.py failed"
-          exit 1
-        }
-
-        export ACCOUNT_ID=$(echo ${JSON} | jq -r '.accountId')
-        export ACCOUNT_PUBLIC_KEY=$(echo ${JSON} | jq -r '.publicKey')
-        export ACCOUNT_PRIVATE_KEY=$(kubectl get secret account-key-${ACCOUNT_ID} -n ${SOLO_NAMESPACE} -o jsonpath='{.data.privateKey}' | base64 -d | xargs)
-
-        ED25519_DER_PREFIX="302e020100300506032b657004220420"
-        export ACCOUNT_PRIVATE_KEY_RAW="${ACCOUNT_PRIVATE_KEY#${ED25519_DER_PREFIX}}"
-        if [[ ${#ACCOUNT_PRIVATE_KEY_RAW} -ne 64 ]]; then
-          echo "Error: Failed to derive raw ED25519 private key from DER format"
-          exit 1
-        fi
-
-        if [[ "${SOLO_GE_0440}" == "true" ]]; then
-          solo ledger account update --account-id "${ACCOUNT_ID}" --hbar-amount "${HBAR_AMOUNT}" --deployment "${SOLO_DEPLOYMENT}" --dev
-        else
-          solo account update --account-id "${ACCOUNT_ID}" --hbar-amount "${HBAR_AMOUNT}" --deployment "${SOLO_DEPLOYMENT}" --dev
-        fi
-
-        echo "accountId=${ACCOUNT_ID}"
-        echo "publicKey=${ACCOUNT_PUBLIC_KEY}"
-        echo "privateKey=${ACCOUNT_PRIVATE_KEY}"
-        echo "privateKeyRaw=${ACCOUNT_PRIVATE_KEY_RAW}"
-        echo "accountId=${ACCOUNT_ID}" >> ${GITHUB_OUTPUT}
-        echo "publicKey=${ACCOUNT_PUBLIC_KEY}" >> ${GITHUB_OUTPUT}
-        echo "privateKey=${ACCOUNT_PRIVATE_KEY}" >> ${GITHUB_OUTPUT}
-        echo "privateKeyRaw=${ACCOUNT_PRIVATE_KEY_RAW}" >> ${GITHUB_OUTPUT}
+      run: bash "${{ github.action_path }}/scripts/create-funded-account.sh" ed25519
 
 # Ref: https://haya14busa.github.io/github-action-brandings/
 branding:
   icon: "share-2"
-  color: "black"
+  color: "gray-dark"
